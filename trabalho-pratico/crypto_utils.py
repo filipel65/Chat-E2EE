@@ -149,12 +149,21 @@ def e2ee_decrypt(payload: dict, my_dh_priv, sender_sign_pub_bytes: bytes) -> str
 
     return aes_gcm_dec(msg_key, nonce, ct).decode()
 
-def x3dh_encrypt(plaintext, IK_bob_pub, OPK_bob_pub, sender_sign_priv):
+def scrypt_hash_with_salt(password: str, salt: bytes) -> bytes:
+    """Compute scrypt hash with an existing salt (used client-side during login)."""
+    return Scrypt(salt=salt, length=32, n=2**14, r=8, p=1).derive(password.encode())
+
+
+def x3dh_encrypt(plaintext: str, IK_pub: bytes, SPK_pub: bytes, sender_sign_priv) -> dict:
+    """X3DH encryption: two DH exchanges with recipient's identity key (IK) and signed prekey (SPK).
+    The sender uses a fresh ephemeral key, so his private state after sending does not expose the message."""
     eph_priv, eph_pub = gen_dh_keypair()
-    eph_pub_b= pub_bytes(eph_pub)
-    DH1= eph_priv.exchange(load_x25519_pub(IK_bob_pub))
-    DH2= eph_priv.exchange(load_x25519_pub(OPK_bob_pub))
+    eph_pub_b = pub_bytes(eph_pub)
+
+    DH1 = eph_priv.exchange(load_x25519_pub(IK_pub))
+    DH2 = eph_priv.exchange(load_x25519_pub(SPK_pub))
     msg_key = hkdf_derive(DH1 + DH2, 32, b"x3dh-msg-v1", salt=eph_pub_b)
+
     nonce, ct = aes_gcm_enc(msg_key, plaintext.encode())
     sig = ed25519_sign(sender_sign_priv, eph_pub_b + nonce + ct)
     return {
@@ -162,20 +171,70 @@ def x3dh_encrypt(plaintext, IK_bob_pub, OPK_bob_pub, sender_sign_priv):
         "nonce": b64e(nonce),
         "ct": b64e(ct),
         "sig": b64e(sig),
+        "proto": "x3dh",
     }
 
-def x3dh_decrypt(payload, IK_bob_priv, OPK_bob_priv, sender_sign_pub):
+
+def x3dh_decrypt(payload: dict, IK_priv, SPK_priv, sender_sign_pub_bytes: bytes) -> str:
+    """Verify and decrypt an X3DH message.
+    Mirrors x3dh_encrypt: both DH exchanges use the recipient's private keys against the sender's ephemeral key."""
     eph_pub_b = b64d(payload["eph_pub"])
     nonce = b64d(payload["nonce"])
     ct = b64d(payload["ct"])
     sig = b64d(payload["sig"])
 
-    sender_sign_pub = load_ed25519_pub(sender_sign_pub)
+    sender_sign_pub = load_ed25519_pub(sender_sign_pub_bytes)
     if not ed25519_verify(sender_sign_pub, sig, eph_pub_b + nonce + ct):
         raise ValueError("Invalid message signature")
-    
-    shared = IK_bob_priv.exchange(load_x25519_pub(eph_pub_b))
-    msg_key = hkdf_derive(shared, 32, b"e2ee-msg-v1", salt=eph_pub_b)
+
+    DH1 = IK_priv.exchange(load_x25519_pub(eph_pub_b))
+    DH2 = SPK_priv.exchange(load_x25519_pub(eph_pub_b))
+    msg_key = hkdf_derive(DH1 + DH2, 32, b"x3dh-msg-v1", salt=eph_pub_b)
+
+    return aes_gcm_dec(msg_key, nonce, ct).decode()
+
+
+def x3dh_opk_encrypt(plaintext: str, IK_pub: bytes, SPK_pub: bytes, OPK_pub: bytes,
+                     opk_id: str, sender_sign_priv) -> dict:
+    """Full X3DH with one-time prekey: three DH exchanges for per-message forward secrecy.
+    Even if IK and SPK are later compromised, messages stay safe because OPK is deleted after use."""
+    eph_priv, eph_pub = gen_dh_keypair()
+    eph_pub_b = pub_bytes(eph_pub)
+
+    DH1 = eph_priv.exchange(load_x25519_pub(IK_pub))
+    DH2 = eph_priv.exchange(load_x25519_pub(SPK_pub))
+    DH3 = eph_priv.exchange(load_x25519_pub(OPK_pub))
+    msg_key = hkdf_derive(DH1 + DH2 + DH3, 32, b"x3dh-opk-v1", salt=eph_pub_b)
+
+    nonce, ct = aes_gcm_enc(msg_key, plaintext.encode())
+    sig = ed25519_sign(sender_sign_priv, eph_pub_b + nonce + ct)
+    return {
+        "eph_pub": b64e(eph_pub_b),
+        "nonce": b64e(nonce),
+        "ct": b64e(ct),
+        "sig": b64e(sig),
+        "opk_id": opk_id,
+        "proto": "x3dh_opk",
+    }
+
+
+def x3dh_opk_decrypt(payload: dict, IK_priv, SPK_priv, OPK_priv,
+                     sender_sign_pub_bytes: bytes) -> str:
+    """Verify and decrypt a full X3DH+OPK message. Caller must delete OPK_priv after this call."""
+    eph_pub_b = b64d(payload["eph_pub"])
+    nonce = b64d(payload["nonce"])
+    ct = b64d(payload["ct"])
+    sig = b64d(payload["sig"])
+
+    sender_sign_pub = load_ed25519_pub(sender_sign_pub_bytes)
+    if not ed25519_verify(sender_sign_pub, sig, eph_pub_b + nonce + ct):
+        raise ValueError("Invalid message signature")
+
+    eph_pub = load_x25519_pub(eph_pub_b)
+    DH1 = IK_priv.exchange(eph_pub)
+    DH2 = SPK_priv.exchange(eph_pub)
+    DH3 = OPK_priv.exchange(eph_pub)
+    msg_key = hkdf_derive(DH1 + DH2 + DH3, 32, b"x3dh-opk-v1", salt=eph_pub_b)
 
     return aes_gcm_dec(msg_key, nonce, ct).decode()
 

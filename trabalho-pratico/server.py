@@ -172,11 +172,26 @@ def _handle_client(conn, addr, sign_priv, sign_pub):  # sign_priv used for CA ce
                         "pw_salt": msg["pw_salt"],
                         "sign_pub": msg["sign_pub"],
                         "dh_pub": msg["dh_pub"],
+                        "spk_pub": msg.get("spk_pub", ""),
+                        "spk_sig": msg.get("spk_sig", ""),
+                        "opks": msg.get("opks", []),  # list of {id, pub}
                         "cert": cert,
                     }
                     _save_users(users)
                 reply(rid, {"ok": True})
                 print(f"[+] Registered: {uname}")
+
+            # --- LOGIN CHALLENGE ---
+            # Client requests the salt for its username so it can compute the hash locally.
+            # This way the server never receives the raw password.
+            elif cmd == "login_challenge":
+                uname = msg.get("username", "")
+                with _users_lock:
+                    users = _load_users()
+                if uname not in users:
+                    reply(rid, {"ok": False, "error": "User not found"})
+                    continue
+                reply(rid, {"ok": True, "pw_salt": users[uname]["pw_salt"]})
 
             # --- LOGIN ---
             elif cmd == "login":
@@ -187,7 +202,8 @@ def _handle_client(conn, addr, sign_priv, sign_pub):  # sign_priv used for CA ce
                     reply(rid, {"ok": False, "error": "User not found"})
                     continue
                 u = users[uname]
-                if not scrypt_verify(msg["password"], b64d(u["pw_salt"]), b64d(u["pw_hash"])):
+                # client sends the scrypt hash computed locally; compare directly
+                if b64d(msg["pw_hash"]) != b64d(u["pw_hash"]):
                     reply(rid, {"ok": False, "error": "Wrong password"})
                     continue
                 username = uname
@@ -220,7 +236,14 @@ def _handle_client(conn, addr, sign_priv, sign_pub):  # sign_priv used for CA ce
                     reply(rid, {"ok": False, "error": "User not found"})
                     continue
                 u = users[target]
-                reply(rid, {"ok": True, "sign_pub": u["sign_pub"], "dh_pub": u["dh_pub"], "cert": u["cert"]})
+                reply(rid, {
+                    "ok": True,
+                    "sign_pub": u["sign_pub"],
+                    "dh_pub": u["dh_pub"],
+                    "spk_pub": u.get("spk_pub", ""),
+                    "spk_sig": u.get("spk_sig", ""),
+                    "cert": u["cert"],
+                })
 
             # --- MSG ---
             elif cmd == "msg":
@@ -233,9 +256,7 @@ def _handle_client(conn, addr, sign_priv, sign_pub):  # sign_priv used for CA ce
                     "from": username,
                     "payload": msg["payload"],
                 })
-                if delivered:
-                    reply(rid, {"ok": True})
-                else:
+                if not delivered:
                     offline = _load_offline()
                     offline.setdefault(recipient, []).append({
                         "from": username,
@@ -243,7 +264,67 @@ def _handle_client(conn, addr, sign_priv, sign_pub):  # sign_priv used for CA ce
                         "ts": time.time(),
                     })
                     _save_offline(offline)
-                    reply(rid, {"ok": True})
+                reply(rid, {"ok": True})
+
+            # --- GROUP MSG ---
+            # Server routes one independently-encrypted payload to each recipient.
+            # It cannot read any of them — pure routing.
+            elif cmd == "group_msg":
+                if not username:
+                    reply(rid, {"ok": False, "error": "Not logged in"})
+                    continue
+                payloads = msg.get("payloads", {})
+                offline = _load_offline()
+                offline_changed = False
+                for recipient, payload in payloads.items():
+                    delivered = _forward(recipient, {
+                        "type": "incoming",
+                        "from": username,
+                        "payload": payload,
+                    })
+                    if not delivered:
+                        offline.setdefault(recipient, []).append({
+                            "from": username,
+                            "payload": payload,
+                            "ts": time.time(),
+                        })
+                        offline_changed = True
+                if offline_changed:
+                    _save_offline(offline)
+                reply(rid, {"ok": True})
+
+            # --- GET_OPK ---
+            # Pops one OPK from the recipient's list and returns it.
+            # The server deletes it immediately — it will never be handed out again.
+            elif cmd == "get_opk":
+                target = msg.get("username", "")
+                with _users_lock:
+                    users = _load_users()
+                    if target not in users:
+                        reply(rid, {"ok": False, "error": "User not found"})
+                        continue
+                    opks = users[target].get("opks", [])
+                    if not opks:
+                        reply(rid, {"ok": True, "opk_pub": None, "opk_id": None})
+                        continue
+                    opk = opks.pop(0)
+                    users[target]["opks"] = opks
+                    _save_users(users)
+                reply(rid, {"ok": True, "opk_id": opk["id"], "opk_pub": opk["pub"]})
+
+            # --- UPLOAD_PREKEYS ---
+            # Client sends a fresh batch of OPKs when its supply runs low.
+            elif cmd == "upload_prekeys":
+                if not username:
+                    reply(rid, {"ok": False, "error": "Not logged in"})
+                    continue
+                new_opks = msg.get("opks", [])
+                with _users_lock:
+                    users = _load_users()
+                    users[username].setdefault("opks", []).extend(new_opks)
+                    _save_users(users)
+                reply(rid, {"ok": True})
+                print(f"[*] {username} uploaded {len(new_opks)} prekeys ({len(users[username]['opks'])} total)")
 
             # --- QUIT ---
             elif cmd == "quit":

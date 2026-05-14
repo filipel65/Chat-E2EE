@@ -1,8 +1,8 @@
 # Repositório SSI 25/26
 
 - A104185 - Filipe Lopes Fernandes
-- Nº Aluno 2 - Nome Aluno 2 (a preencher)
-- Nº Aluno 3 - Nome Aluno 3 (a preencher)
+- A106813 - Francisco José Fidalgo Lage
+- A106850 - Ricardo Miguel Correia das Neves
 
 ### Guiões Práticos
 
