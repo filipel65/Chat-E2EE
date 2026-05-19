@@ -12,6 +12,7 @@ Commands:
 import socket
 import threading
 import queue
+import time
 import json
 import os
 import getpass
@@ -353,34 +354,50 @@ class ChatClient:
         else:
             print(f"[!] {resp.get('error') if resp else 'timeout'}")
 
-    def _verify_cert(self, cert: dict) -> bool:
-        """Verify the CA signature on a user certificate."""
+    def _verify_cert(self, cert: dict, expected_username: str) -> bool:
+        """Verify CA signature, subject username, and temporal validity."""
+        # 1. Verificar a assinatura do CA sobre o cert
         sig = b64d(cert["signature"])
-        # rebuild the data that was signed: same dict without the signature field
         cert_data = {k: v for k, v in cert.items() if k != "signature"}
         cert_bytes = json.dumps(cert_data, sort_keys=True).encode()
         server_pub = load_ed25519_pub(self._server_pub)
-        return ed25519_verify(server_pub, sig, cert_bytes)
+        if not ed25519_verify(server_pub, sig, cert_bytes):
+            return False
+
+        # 2. Verificar que o username do cert corresponde ao pedido
+        if cert.get("username") != expected_username:
+            return False
+
+        # 3. Verificar que o cert está dentro do período de validade
+        now = int(time.time())
+        issued_at = cert.get("issued_at")
+        expires_at = cert.get("expires_at")
+        if issued_at is None or expires_at is None:
+            return False
+        if now < issued_at or now > expires_at:
+            return False
+
+        return True
 
     def cmd_getkey(self, username: str):
         resp = self._send_recv({"cmd": "getkey", "username": username})
         if resp and resp.get("ok"):
             cert = resp.get("cert")
-            if not cert or not self._verify_cert(cert):
+            if not cert or not self._verify_cert(cert, username):
                 print(f"[!!!] Certificate verification FAILED for '{username}' — keys rejected!")
                 return
 
             # verify the signed prekey: the user signed their own SPK with their identity key
             spk_pub_b = b64d(resp["spk_pub"]) if resp.get("spk_pub") else None
             spk_sig = b64d(resp["spk_sig"]) if resp.get("spk_sig") else None
-            sign_pub = load_ed25519_pub(b64d(resp["sign_pub"]))
+            sign_pub = load_ed25519_pub(b64d(cert["sign_pub"]))
             if spk_pub_b and spk_sig and not ed25519_verify(sign_pub, spk_sig, spk_pub_b):
                 print(f"[!!!] Signed prekey verification FAILED for '{username}' — keys rejected!")
                 return
 
             self._key_cache[username] = {
-                "sign_pub": resp["sign_pub"],
-                "dh_pub": resp["dh_pub"],
+                "sign_pub": cert["sign_pub"],
+                "dh_pub": cert["dh_pub"],
                 "spk_pub": resp.get("spk_pub", ""),
             }
             proto = "X3DH" if spk_pub_b else "E2EE"
