@@ -20,7 +20,7 @@ from crypto_utils import (
     ed25519_sign,
     scrypt_verify,
 )
-from net import send_msg, recv_msg
+from net import send_msg, recv_msg, SecureChannel
 
 HOST = '127.0.0.1'
 PORT = 5000
@@ -105,17 +105,11 @@ def _handshake(conn, sign_priv, sign_pub) -> bytes | None:
 # Client handler
 # ---------------------------------------------------------------------------
 
-def _reply(conn, key, rid, data: dict):
-    if rid:
-        data["_rid"] = rid
-    send_msg(conn, data, key)
-
 def _forward(username: str, data: dict):
     with _sessions_lock:
         session = _sessions.get(username)
     if session:
-        with session["lock"]:
-            send_msg(session["conn"], data, session["key"])
+        session["channel"].send(data)
         return True
     return False
 
@@ -128,16 +122,18 @@ def _handle_client(conn, addr, sign_priv, sign_pub):  # sign_priv used for CA ce
         return
     print(f"[*] Secure channel established with {addr}")
 
+    channel = SecureChannel(conn, key)
+
     username = None
-    send_lock = threading.Lock()
 
     def reply(rid, data):
-        with send_lock:
-            _reply(conn, key, rid, data)
+        if rid:
+            data["_rid"] = rid
+        channel.send(data)
 
     try:
         while True:
-            msg = recv_msg(conn, key)
+            msg = channel.recv()
             if not msg:
                 break
 
@@ -208,7 +204,7 @@ def _handle_client(conn, addr, sign_priv, sign_pub):  # sign_priv used for CA ce
                     continue
                 username = uname
                 with _sessions_lock:
-                    _sessions[username] = {"conn": conn, "lock": send_lock, "key": key}
+                    _sessions[username] = {"channel": channel}
                 reply(rid, {"ok": True})
                 print(f"[+] Login: {username}")
                 # deliver any messages that arrived while offline
@@ -217,8 +213,7 @@ def _handle_client(conn, addr, sign_priv, sign_pub):  # sign_priv used for CA ce
                 if pending:
                     _save_offline(offline)
                     for m in pending:
-                        with send_lock:
-                            send_msg(conn, {"type": "incoming", "from": m["from"], "payload": m["payload"]}, key)
+                        channel.send({"type": "incoming", "from": m["from"], "payload": m["payload"]})
                     print(f"[*] Delivered {len(pending)} offline message(s) to {username}")
 
             # --- LIST ---

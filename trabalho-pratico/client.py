@@ -31,7 +31,7 @@ from crypto_utils import (
     x3dh_encrypt, x3dh_decrypt,
     x3dh_opk_encrypt, x3dh_opk_decrypt,
 )
-from net import send_msg, recv_msg
+from net import send_msg, recv_msg, SecureChannel
 
 HOST = '127.0.0.1'
 PORT = 5000
@@ -172,6 +172,7 @@ class ChatClient:
         self._running = False
         self._req_counter = 0
         self._req_lock = threading.Lock()
+        self.channel: SecureChannel | None = None
 
     # --- Connection ---
 
@@ -179,12 +180,13 @@ class ChatClient:
         self.conn = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.conn.connect((HOST, PORT))
         self.session_key, self._server_pub = _do_handshake(self.conn)
+        self.channel = SecureChannel(self.conn, self.session_key)
         self._running = True
         threading.Thread(target=self._recv_loop, daemon=True).start()
         print("[*] Secure channel established.")
 
     def _send(self, data: dict):
-        send_msg(self.conn, data, self.session_key)
+        self.channel.send(data)
 
     def _send_recv(self, data: dict, timeout: float = 6.0) -> dict | None:
         """Send a command and block until the server responds."""
@@ -204,7 +206,7 @@ class ChatClient:
     def _recv_loop(self):
         while self._running:
             try:
-                msg = recv_msg(self.conn, self.session_key)
+                msg = self.channel.recv()
                 if msg is None:
                     print("\n[!] Connection closed by server.")
                     self._running = False
