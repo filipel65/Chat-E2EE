@@ -11,6 +11,33 @@
 
 ## 1. Introdução
 
+Este relatório documenta o desenvolvimento de um sistema de chat
+com End-to-End Encryption (E2EE) em Python, usando exclusivamente
+primitivas da biblioteca `cryptography`. O sistema segue uma
+arquitetura cliente-servidor, em que o servidor age como ponto
+central de coordenação mas não tem acesso ao conteúdo das
+mensagens.
+
+A solução implementa o protocolo X3DH com One-Time Pre-Keys
+(inspirado no Signal Protocol) para o estabelecimento de chaves
+entre utilizadores, AES-GCM para cifragem autenticada, Ed25519
+para assinaturas, X25519 para troca de chaves, e HKDF-SHA256 para
+derivação. O servidor age adicionalmente como Autoridade de
+Certificação, emitindo certificados que ligam o identificador de
+cada utilizador às suas chaves públicas.
+
+Foram implementadas várias **valorizações** previstas no
+enunciado: PKI custom (servidor como CA), forward secrecy via
+OPKs, mensagens offline, mensagens de grupo, e persistência segura
+de chaves privadas no cliente. Adicionalmente, foram identificadas
+e corrigidas vulnerabilidades no sistema, incluindo *key
+substitution attack* na validação de certificados e ausência de
+proteção contra *replay attacks* no canal cliente-servidor.
+
+O relatório organiza-se em três partes: descrição da arquitetura
+(secção 2), análise do modelo de segurança (secção 3), e discussão de
+limitações e melhorias futuras (secção 4).
+
 ## 2. Arquitetura da solução
 
 ### 2.1. Visão geral
@@ -48,15 +75,13 @@ ponta-a-ponta e opaco ao servidor.
 Ao estabelecer ligação, é feita uma troca **ECDH efémera** com
 autenticação do servidor:
 
+```
 Cliente                                  Servidor
-|                                        |
-|     hello: eph_pub_S, sign_pub, sig    |
-|<---------------------------------------|
-|                                        |
-|          hello: eph_pub_C              |
-|--------------------------------------->|
-|                                        |
-| Derivação (HKDF): chave de sessão K    |
+   |                                        |
+   |     hello: eph_pub_S, sign_pub, sig    |
+   |<---------------------------------------|
+   ...
+```
 
 O servidor envia a sua chave efémera X25519 assinada com a chave
 de longa duração Ed25519. O cliente verifica a assinatura contra
@@ -65,7 +90,7 @@ cliente envia depois a sua chave efémera. Ambos derivam, via
 HKDF-SHA256, uma chave de sessão AES-256 partilhada.
 
 A partir deste ponto, toda a comunicação cliente-servidor passa
-pela classe `SecureChannel` (ver 2.3).
+pela classe `SecureChannel`.
 
 #### 2.2.2. Registo
 
@@ -275,4 +300,50 @@ quebra a autenticação GCM.
 
 ### 3.4. Vulnerabilidades identificadas e corrigidas
 
+Foram identificadas algumas falhas no sistema.
+Aqui estão alguns exemplos de vulnerabilidades corrigidas:
+
+**Key substitution attack na validação de certificados.** O
+`_verify_cert` validava apenas a assinatura do CA, mas o
+`cmd_getkey` cacheava as chaves vindas de campos top-level da
+resposta (em vez das do próprio certificado). Um servidor curioso
+podia entregar um certificado legítimo emparelhado com chaves
+controladas pelo atacante, contornando o E2EE apesar da
+validação passar. A correção foi acrescentar verificação de
+username e validade temporal, e passar a usar as chaves do
+certificado.
+
+**Ausência de proteção contra replay no canal cliente-servidor.**
+AES-GCM com nonce aleatório garante integridade *por mensagem*,
+mas não previne reenvio. Um atacante na rede podia capturar e
+reenviar pacotes, e o destinatário decifrava-os com sucesso. A
+correção consistiu na implementação da classe `SecureChannel` com
+contadores de sequência por direção, incluídos como AAD no AES-GCM,
+fazendo com que mensagens fora de ordem ou repetidas sejam rejeitadas.
+
 ## 4. Limitações e melhorias futuras
+
+### 4.1. Limitações conhecidas
+
+- **Metadados expostos ao servidor.** O servidor não lê
+  conteúdo, mas vê quem comunica com quem, quando, e com que
+  frequência.
+- **TOFU para a chave do servidor.** Se um atacante intercetar
+  a primeira ligação, o cliente aceita uma chave maliciosa sem
+  o saber. Não há verificação out-of-band.
+- **Sem post-compromise security.** Implementámos forward
+  secrecy (via OPKs), não recuperação após comprometimento.
+- **Sem revogação de certificados.** Um cert comprometido
+  continua válido até expirar.
+- **Persistência do servidor não cifrada.** O `users.json`
+  guarda hashes e chaves públicas em claro.
+- **Servidor confiável na emissão de certificados.** Um servidor
+  ativamente malicioso pode emitir certs falsos.
+
+### 4.2. Melhorias não implementadas
+
+- **Modo descentralizado (PGP-like)** — valorização do enunciado
+  não implementada por falta de tempo.
+- **Double Ratchet completo** para post-compromise security.
+- **Padding de mensagens** para mitigar análise de tráfego.
+- **Verificação out-of-band** de safety numbers (estilo Signal).
