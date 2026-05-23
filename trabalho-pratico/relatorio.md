@@ -110,7 +110,6 @@ Se não houver OPKs disponíveis, o sistema cai para X3DH com
 apenas 2 DH (IK e SPK), perdendo a camada extra de forward
 secrecy mas mantendo confidencialidade e autenticidade.
 
-
 ### 2.3. Funcionalidades implementadas
 
 **Funcionalidades base:**
@@ -179,9 +178,100 @@ da forward secrecy do sistema.
 
 ### 3.1. Modelo de adversário
 
+O sistema é desenhado contra dois tipos de adversário, ambos
+previstos no enunciado:
+
+**Atacante de rede ativo (MITM).** Tem acesso total ao tráfego TCP
+entre cliente e servidor: Pode ler, modificar, descartar e
+reenviar pacotes. Não tem acesso às chaves privadas do servidor
+nem dos utilizadores.
+
+**Servidor honest-but-curious.** O servidor é confiável para
+encaminhar mensagens e gerir identidades, mas assume-se que pode
+tentar ler ou inferir o conteúdo das comunicações que intermedeia.
+Pode também tentar substituir chaves nas respostas a pedidos como
+`getkey`.
+
+Adicionalmente, considera-se o caso de **comprometimento futuro de
+chaves de longa duração** (Identity Key de um utilizador) para
+discutir as garantias de forward secrecy.
+
+Estão **fora do modelo** os seguintes cenários: comprometimento do
+dispositivo do utilizador (que daria acesso direto à password e às
+chaves locais), análise de tráfego e um servidor ativamente malicioso na
+emissão de certificados (vs apenas curioso a observá-los).
+
 ### 3.2. Primitivas criptográficas escolhidas
 
+**Cifra simétrica — AES-256-GCM.** Modo AEAD: cifragem e
+autenticação num só passo, sem padding (sem padding oracle
+attacks). Suporta AAD, que usamos para anti-replay.
+AES-CBC+HMAC foi descartado por ser mais complexo e propenso a erros.
+
+**Troca de chaves — X25519 (ECDH em Curve25519).** Chaves de
+32 bytes, performance excelente, resistente a side-channel
+attacks por design. Curva escolhida sem parâmetros suspeitos.
+Descartado DH clássico (chaves grandes) e P-256 (parâmetros
+NIST questionados).
+
+**Assinaturas — Ed25519.** Determinístico (não depende de RNG
+seguro a cada assinatura, ao contrário do ECDSA), rápido, e usa
+a mesma família que X25519.
+
+**Derivação de chaves — HKDF-SHA256.** Standard para derivar
+múltiplas chaves a partir de um segredo partilhado. Usamos
+*info strings* (`"chat-session-v1"`, `"x3dh-msg-v1"`) para
+separar domínios criptográficos.
+
+**Hash de password — Scrypt (`N=2^14, r=8, p=1`).** Memory-hard:
+ataques massivos com GPUs/ASICs ficam desproporcionalmente
+caros.
+
+**Protocolo de estabelecimento de sessão — X3DH com OPK.**
+Inspirado no Signal Protocol. Combina três trocas DH (chave
+efémera do emissor contra IK, SPK e OPK do destinatário). A OPK
+é descartável (apagada de ambos os lados após uso) o que garante
+forward secrecy mesmo perante comprometimento futuro de chaves
+de longa duração. Em ausência de OPKs disponíveis, cai para
+duas DHs (IK + SPK), mantendo confidencialidade mas perdendo
+essa camada extra.
+
 ### 3.3. Garantias de segurança
+
+**Confidencialidade do conteúdo (E2EE).** O conteúdo das
+mensagens é cifrado com AES-GCM usando uma chave derivada das
+três (ou duas) trocas DH do X3DH. Apenas o emissor e o
+destinatário podem decifrar. O servidor encaminha um `payload`
+opaco (não consegue ler nem inferir o conteúdo).
+
+**Integridade.** A tag GCM de 128 bits rejeita qualquer alteração
+do ciphertext em trânsito. No canal cliente-servidor, a AAD
+inclui o número de sequência, ligando cada mensagem à sua
+posição no fluxo.
+
+**Autenticidade do emissor.** Cada mensagem E2EE é assinada com
+a Identity Key Ed25519 do emissor. O destinatário verifica a
+assinatura antes de decifrar.
+
+**Autenticidade da identidade dos pares.** O servidor age como CA
+e emite certificados que ligam username a chaves públicas. O
+cliente valida o certificado em cada `getkey`: assinatura da CA,
+username correto e validade temporal.
+
+**Confidencialidade da password.** A password nunca sai do
+cliente. Apenas o hash Scrypt é enviado durante o login,
+calculado com salt obtido previamente do servidor.
+
+**Forward secrecy.** Quando uma mensagem usa OPK, mesmo o
+comprometimento futuro da Identity Key do destinatário não
+permite decifrá-la, porque a OPK já foi destruída de ambos os
+lados.
+
+**Proteção contra replay.** No canal cliente-servidor, cada lado
+mantém contadores de sequência por direção, incluídos como AAD
+no AES-GCM. Mensagens fora de ordem ou repetidas são rejeitadas;
+qualquer tentativa de alterar o número de sequência em trânsito
+quebra a autenticação GCM.
 
 ### 3.4. Vulnerabilidades identificadas e corrigidas
 
