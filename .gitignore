@@ -226,3 +226,10 @@ pyrightconfig.json
 .ionide
 
 # End of https://www.toptal.com/developers/gitignore/api/python,visualstudiocode,macos
+# === Estado local do trabalho prático (gerado em runtime) ===
+trabalho-pratico/users.json
+trabalho-pratico/offline_msgs.json
+trabalho-pratico/server_keys.json
+trabalho-pratico/server_pub.bin
+trabalho-pratico/keys/*.json
+trabalho-pratico/_backup/
