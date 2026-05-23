@@ -80,7 +80,11 @@ Cliente                                  Servidor
    |                                        |
    |     hello: eph_pub_S, sign_pub, sig    |
    |<---------------------------------------|
-   ...
+   |                                        |
+   |          hello: eph_pub_C              |
+   |--------------------------------------->|
+   |                                        |
+   | Derivação (HKDF): chave de sessão K    |
 ```
 
 O servidor envia a sua chave efémera X25519 assinada com a chave
