@@ -292,6 +292,9 @@ def _handle_client(conn, addr, sign_priv, sign_pub):  # sign_priv used for CA ce
             # Pops one OPK from the recipient's list and returns it.
             # The server deletes it immediately — it will never be handed out again.
             elif cmd == "get_opk":
+                if not username:
+                    reply(rid, {"ok": False, "error": "Not Logged in"})
+                    continue
                 target = msg.get("username", "")
                 with _users_lock:
                     users = _load_users()
