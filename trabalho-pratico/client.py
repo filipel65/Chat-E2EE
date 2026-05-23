@@ -17,6 +17,8 @@ import json
 import os
 import getpass
 
+from cryptography.exceptions import InvalidTag
+
 from crypto_utils import (
     b64e, b64d,
     gen_sign_keypair, gen_dh_keypair,
@@ -301,7 +303,11 @@ class ChatClient:
             print(f"[!] Registration failed: {resp.get('error') if resp else 'timeout'}")
 
     def cmd_login(self, username: str, password: str):
-        keys = _load_local_keys(username, password)
+        try:
+            keys = _load_local_keys(username, password)
+        except InvalidTag:
+            print(f"[!] Wrong password for '{username}'.")
+            return
         if keys is None:
             print(f"[!] No local keys for '{username}'. Register on this device first.")
             return
